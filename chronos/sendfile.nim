@@ -38,7 +38,7 @@ when defined(nimdoc):
     ## be prepared to retry the call if there were unsent bytes.
     ##
     ## On error, ``-1`` is returned.
-elif defined(emscripten) or defined(haiku):
+elif defined(emscripten) or defined(haiku) or defined(openbsd):
 
   proc sendfile*(outfd, infd: int, offset: int, count: var int): int =
     raiseAssert "sendfile() is not implemented yet"
@@ -90,7 +90,7 @@ elif (defined(linux) or defined(android)) and not(defined(emscripten)):
       count = 0
       -1
 
-elif defined(freebsd) or defined(openbsd) or defined(netbsd) or
+elif defined(freebsd) or defined(netbsd) or
      defined(dragonfly) or defined(dragonflybsd):
   import oserrno
   type

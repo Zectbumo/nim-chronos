@@ -2556,6 +2556,7 @@ proc writeFile*(transp: StreamTransport, handle: int,
   ##
   ## You can specify starting ``offset`` in opened file and number of bytes
   ## to transfer from file to transport via ``size``.
+  ## On OpenBSD, this operation fails with ``TransportNoSupport``.
   var retFuture = transp.newWriteFuture("stream.transport.writeFile")
   when defined(windows):
     if transp.kind != TransportKind.Socket:
@@ -2564,11 +2565,15 @@ proc writeFile*(transp: StreamTransport, handle: int,
       return retFuture
   transp.checkClosed(retFuture)
   transp.checkWriteEof(retFuture)
-  var vector = StreamVector(kind: DataFile, writer: retFuture,
-                            buf: cast[pointer](size), offset: offset,
-                            buflen: handle)
-  transp.queue.addLast(vector)
-  transp.resumeWrite()
+  when defined(openbsd):
+    retFuture.fail(newException(
+      TransportNoSupport, "writeFile() is not supported!"))
+  else:
+    var vector = StreamVector(kind: DataFile, writer: retFuture,
+                              buf: cast[pointer](size), offset: offset,
+                              buflen: handle)
+    transp.queue.addLast(vector)
+    transp.resumeWrite()
   return retFuture
 
 proc atEof*(transp: StreamTransport): bool {.inline.} =

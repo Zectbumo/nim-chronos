@@ -856,13 +856,14 @@ suite "Stream Transport test suite":
         else:
           skip()
       else:
-        if defined(emscripten) or (sizeof(int) == 4):
+        if defined(emscripten) or defined(openbsd) or (sizeof(int) == 4):
           skip()
         else:
           check await(testSendFile(addresses[i])) == FilesCount
 
     asyncTest prefixes[i] & "writeFile() past end of file test":
-      when defined(windows) or defined(emscripten) or (sizeof(int) == 4):
+      when defined(windows) or defined(emscripten) or defined(openbsd) or
+           (sizeof(int) == 4):
         skip()
       else:
         let
@@ -877,6 +878,32 @@ suite "Stream Transport test suite":
         await transp.closeWait()
         await peer.closeWait()
         await server.closeWait()
+
+    when defined(openbsd):
+      asyncTest prefixes[i] & "Unsupported writeFile leaves the stream writable":
+        let
+          server = createStreamServer(address, flags = {ReuseAddr})
+          file = open(filesTestName())
+          transp = await connect(server.local).wait(5.seconds)
+          peer = await server.accept().wait(5.seconds)
+        try:
+          let before = transp.write("before")
+          try:
+            discard await transp.writeFile(int(getFileHandle(file)), 0, 1)
+            check false
+          except TransportNoSupport:
+            discard
+          let after = transp.write("after")
+          check (await before.wait(5.seconds)) == 6
+          check (await after.wait(5.seconds)) == 5
+          const expected = "beforeafter"
+          check (await peer.read(expected.len).wait(5.seconds)) ==
+            @(expected.toOpenArrayByte(0, expected.high))
+        finally:
+          close(file)
+          await transp.closeWait()
+          await peer.closeWait()
+          await server.closeWait()
 
     asyncTest prefixes[i] & "Connection refused test":
       proc testConnectionRefused(address: TransportAddress): Future[bool] {.async.} =
@@ -1761,16 +1788,7 @@ suite "Stream Transport test suite":
                                     bufferSize = MessageSize)
     server.start()
 
-    let
-      transp = await connect(server.local)
-      fhandle = open(filesTestName())
-      size = int(getFileSize(fhandle))
-      handle =
-        when defined(windows):
-          int(get_osfhandle(getFileHandle(fhandle)))
-        else:
-          int(getFileHandle(fhandle))
-    doAssert(handle > 0)
+    let transp = await connect(server.local)
     var
       fut1: Future[int].Raising([TransportError, CancelledError])
       numMessages = 0
@@ -1780,17 +1798,26 @@ suite "Stream Transport test suite":
       if not(fut1.finished()):
         break
     doAssert(not(fut1.finished()), "Socket should have a bounded buffer size")
-    let
-      fut2 = transp.write(addr message2[0], len(message2))
-      fut3 = transp.write(textMessage)
-      fut4 = transp.writeFile(handle, 0'u, size)
-    for fut in [fut2, fut3, fut4]:
+    var pending = @[transp.write(addr message2[0], len(message2)),
+                    transp.write(textMessage)]
+    when not defined(openbsd):
+      let
+        fhandle = open(filesTestName())
+        size = int(getFileSize(fhandle))
+        handle =
+          when defined(windows):
+            int(get_osfhandle(getFileHandle(fhandle)))
+          else:
+            int(getFileHandle(fhandle))
+      defer: close(fhandle)
+      doAssert(handle > 0)
+      pending.add(transp.writeFile(handle, 0'u, size))
+    for fut in pending:
       doAssert(not(fut.finished()), "Write has been queued")
-    let cancelFut = cancelAndWait(fut2, fut3, fut4)
-    for fut in [fut2, fut3, fut4]:
+    let cancelFut = cancelAndWait(pending)
+    for fut in pending:
       doAssert(fut.cancelled(), "Future should be Cancelled at this point")
     message2.reset()
-    close(fhandle)
     await fut1.cancelAndWait()
     await cancelFut
     when not defined(windows):
